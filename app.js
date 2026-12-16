@@ -1,7 +1,7 @@
 "use strict";
 /* Hunt Map — offline field map and editor. All data stays on this device. */
 
-const BUILD = 43;
+const BUILD = 44;
 const R = 6378137;
 const COARSE = matchMedia("(pointer: coarse)").matches;
 const GRAB = COARSE ? 22 : 15;          // finger vs mouse
@@ -4022,15 +4022,16 @@ async function checkForUpdate(){
    never overwritten. New seed features added in a later build still come in,
    because their ids are not in the list yet. */
 /* ---------- one-time fixes to the lines that came with the map pack ----------
-   Build 43. Steven's rule: nothing on the map runs past the property line. One
-   pack trail (t0, along the west line) wandered up to 6 yd outside it. Rather
-   than cut a trail he walks into three stubs, the four stray points are moved
-   onto the line itself. Applied once, offline-safe, and only where the line is
-   still exactly as the pack shipped it: a line he has walked or edited is his. */
+   Build 43 moved four points of pack trail t0 onto the property line. Build 44
+   changed the rule (crossing the property line is fine; the contour box is the
+   limit) and t0 sits well inside the box, so this puts it back exactly as the
+   pack shipped it. Once, offline-safe, and only where t0 still has the build-43
+   shape: a line he has walked or edited since is his. */
+const T0_PACK = [[229.77576309838548,654.5503302203099],[229.77576309838548,654.5503302203099],[222.80117392598024,656.6168751602818],[216.47238004731625,659.5875335114914],[212.1,670.2],[209.1,739.6],[212.3,768.8],[214.7969649513472,780.1155991291506],[212.1,795.1],[206.9,842.9],[213.1,852],[226.9,857.9],[268.6,851.5],[298.8,839.3]];
 const PACK_FIXES = [
-  {key:"fix:t0-propline", id:"t0",
-   prev:[[229.77576309838548,654.5503302203099],[229.77576309838548,654.5503302203099],[222.80117392598024,656.6168751602818],[216.47238004731625,659.5875335114914],[212.1,670.2],[209.1,739.6],[212.3,768.8],[214.7969649513472,780.1155991291506],[212.1,795.1],[206.9,842.9],[213.1,852],[226.9,857.9],[268.6,851.5],[298.8,839.3]],
-   next:[[229.77576309838548,654.5503302203099],[229.77576309838548,654.5503302203099],[222.80117392598024,656.6168751602818],[216.47238004731625,659.5875335114914],[213.41,670.25],[210.72,739.66],[212.3,768.8],[214.7969649513472,780.1155991291506],[212.1,795.1],[206.9,842.9],[213.11,851.62],[227.09,852.07],[268.6,851.5],[298.8,839.3]]}
+  {key:"fix:t0-restore", id:"t0",
+   prev:[[229.77576309838548,654.5503302203099],[229.77576309838548,654.5503302203099],[222.80117392598024,656.6168751602818],[216.47238004731625,659.5875335114914],[213.41,670.25],[210.72,739.66],[212.3,768.8],[214.7969649513472,780.1155991291506],[212.1,795.1],[206.9,842.9],[213.11,851.62],[227.09,852.07],[268.6,851.5],[298.8,839.3]],
+   next:T0_PACK}
 ];
 function applyPackFixes(){
   if(!D) return;
@@ -4047,7 +4048,7 @@ function applyPackFixes(){
   }
   if(!ran) return;
   saveState();
-  if(n){ syncList(); draw(); toast("Moved a pack trail back inside the property line."); }
+  if(n){ syncList(); draw(); toast("Put a pack trail back the way it came."); }
 }
 
 const SEED_URL = "seed.geojson";
@@ -4064,37 +4065,37 @@ async function mergeSeed(){
   for(const f of (g.features || [])){
     const pr = f.properties || {}, gm = f.geometry;
     if(!gm || !pr.id) continue;
-    /* A seed line can be reshaped in a later build (build 43 clipped West Creek
-       to the property line). Swap the new shape in only where this device still
-       has the old one exactly as shipped: a line you walked, edited or deleted
-       is yours and is left alone. */
+    /* Build 44. Steven's rule: features may cross the property line but stay
+       inside the contour box. Seed features change shape or go away through
+       three markers, and every one of them touches a device only where that
+       feature is still exactly as it shipped: anything he walked, edited, moved
+       or deleted is his and is left alone.
+         prevs     older shapes of a line; an untouched one is swapped for this
+         retire    remove this feature where it is untouched
+         replaces  stands in for a retired id; skipped if he kept that one   */
     const near = (c, x, y) => { const w = llToWorld(c[0], c[1]); return Math.hypot(w[0]-x, w[1]-y) < 1; };
-    /* Steven's rule (build 43): nothing on the map runs past the property line.
-       Seed pins outside it are retired, and taken off a device only where they
-       still sit exactly where they shipped. */
+    const sameLine = (t, coords) => t.p.length === coords.length &&
+                                    coords.every((c, i) => near(c, t.p[i][0], t.p[i][1]));
     if(pr.retire){
       if(gm.type === "Point"){
         const i = pins.findIndex(x => x.id === pr.id && near(gm.coordinates, x.x, x.y));
         if(i >= 0){ pins.splice(i, 1); nr++; }
+      }else if(gm.type === "LineString"){
+        const i = trails.findIndex(x => x.id === pr.id && sameLine(x, gm.coordinates));
+        if(i >= 0){ trails.splice(i, 1); nr++; }
       }
       done.add(pr.id);
       continue;
     }
-    /* A piece split off an older seed line arrives only where that line was
-       reshaped by us (or never arrived). If he edited or deleted the original,
-       adding the piece would duplicate or resurrect it. */
-    if(pr.splitFrom && !done.has(pr.id) && done.has(pr.splitFrom)){
-      const src = g.features.find(x => x.properties && x.properties.id === pr.splitFrom);
-      const t = trails.find(x => x.id === pr.splitFrom);
-      const shaped = t && src && t.p.length === src.geometry.coordinates.length &&
-                     src.geometry.coordinates.every((c, i) => near(c, t.p[i][0], t.p[i][1]));
-      if(!shaped){ done.add(pr.id); continue; }
+    if(pr.replaces && !done.has(pr.id) &&
+       (pins.some(x => x.id === pr.replaces) || trails.some(x => x.id === pr.replaces))){
+      done.add(pr.id);
+      continue;
     }
     if(done.has(pr.id)){
-      const t = Array.isArray(pr.prev) && gm.type === "LineString" && trails.find(x => x.id === pr.id);
-      if(t && t.p.length === pr.prev.length &&
-         pr.prev.every((c, i) => { const w = llToWorld(c[0], c[1]);
-                                   return Math.hypot(w[0]-t.p[i][0], w[1]-t.p[i][1]) < 1; })){
+      const prevs = pr.prevs || (pr.prev ? [pr.prev] : []);
+      const t = gm.type === "LineString" && trails.find(x => x.id === pr.id);
+      if(t && !sameLine(t, gm.coordinates) && prevs.some(pv => sameLine(t, pv))){
         t.p = gm.coordinates.map(c => llToWorld(c[0], c[1]));
         nr++;
       }
@@ -4114,7 +4115,7 @@ async function mergeSeed(){
   }
   seedDone = [...done];
   if(nr){ saveState(); syncList(); renderInsp(); draw();
-          toast("Updated " + nr + (nr === 1 ? " feature" : " features") + " that ship with the map to stop at the property line."); }
+          toast("Updated " + nr + (nr === 1 ? " feature" : " features") + " that ship with the map."); }
   if(!nt && !np){ saveState(); return; }
   saveState(); syncList(); renderSits(); draw();
   const bits = [];
