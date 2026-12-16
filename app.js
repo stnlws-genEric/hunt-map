@@ -1,7 +1,7 @@
 "use strict";
 /* Hunt Map — offline field map and editor. All data stays on this device. */
 
-const BUILD = 41;
+const BUILD = 43;
 const R = 6378137;
 const COARSE = matchMedia("(pointer: coarse)").matches;
 const GRAB = COARSE ? 22 : 15;          // finger vs mouse
@@ -55,6 +55,7 @@ const KINDS = {
 const PINS = {
   stand:  {label:"Stand",          color:"#E2672A", glyph:"stand"},
   blind:  {label:"Blind",          color:"#E2672A", glyph:"blind"},
+  ground: {label:"Ground spot",    color:"#E2672A", glyph:"ground"},
   cam:    {label:"Trail camera",   color:"#B98B4F", glyph:"cam"},
   camdeer:{label:"Deer on camera", color:"#B98B4F", glyph:"oncam"},
   track:  {label:"Tracks",         color:"#6C8A58", glyph:"track"},
@@ -73,6 +74,11 @@ const PINS = {
   note:   {label:"Note",           color:"#8c8c8c", glyph:"note"}
 };
 const CHIP_BONE = "#E8E3D6", CHIP_INK = "#14170F";
+/* Anywhere a sit can belong to (build 42). Ground spots are made by the sit log
+   when you sit away from every stand, so stats, resting warnings and the briefing
+   treat a patch of ground you keep coming back to exactly like a stand. */
+const SITTABLE = new Set(["stand", "blind", "ground"]);
+const isSpot = p => SITTABLE.has(p.t);
 const DIRECTIONAL = new Set(["sight","camdeer","track","move"]);
 const WINDS = ["N","NE","E","SE","S","SW","W","NW"];
 const NAME_IDEAS = ["Main road","Camp road","Ridge road","Bottom road","Food plot road",
@@ -647,6 +653,10 @@ const GLYPH = {
               "M9.2 12.8h5.6", "M9.2 16.2h5.6", "M9.2 19.6h5.6"], sw:1.7},
   /* an enclosed box with the shooting slot cut out of it */
   blind:  {f:["M5.4 7.8h13.2v11H5.4zM8.2 11.6h7.6v2.8H8.2z"], sw:.4, fr:"evenodd"},
+  /* a tuft of grass on a ground line: where you sat in the ghillie. Same orange
+     as stands and blinds, because it answers the same question. */
+  ground: {s:["M12 18.6V6.4", "M12 18.6 7.4 8.6", "M12 18.6 16.6 8.6",
+              "M9.2 18.6 4.8 12.4", "M14.8 18.6 19.2 12.4", "M3.8 19.8h16.4"], sw:1.7},
   /* body with the lens knocked out, so it is not just a filled rectangle */
   cam:    {f:["M5.2 9h13.6v9.6H5.2zM12 10.9a2.9 2.9 0 100 5.8 2.9 2.9 0 000-5.8z"],
            sw:.4, fr:"evenodd", s:["M9.2 9V6.6h5.6V9"]},
@@ -1383,6 +1393,7 @@ function dropPin(world, type, extra){
                            when:new Date().toISOString().slice(0,10)}, extra || {});
   if(DIRECTIONAL.has(type)){ p.dir = 0; p.count = 1; p.sexage = "unknown"; p.tod = todNow(); }
   if(type === "stand") p.winds = [];
+  if(type === "ground" && !(extra && "when" in extra)) p.when = "";
   pins.push(p); selPin = p.id; selT.clear(); primary = null;
   after(null);
   return p;
@@ -1502,6 +1513,10 @@ function centerOn(x, y){
    reach tomorrow morning, so a cache written by an older build has to be thrown
    away rather than quietly producing a short forecast. */
 const WXV = 2;
+/* One bar in the woods is worse than none: a request that never answers used
+   to hang the briefing forever. Give each weather call 8 seconds, then fall back
+   to the cached forecast like any other failure. (build 42) */
+const wxFetch = url => fetch(url, {signal:AbortSignal.timeout(8000)});
 async function getWeather(){
   const cached = await DB.get("wx");
   if(cached && cached.now) LASTWX = {deg:WINDDEG[cached.now.dir] ?? null, dir:cached.now.dir || ""};
@@ -1509,10 +1524,10 @@ async function getWeather(){
   if(fresh) return cached;
   const c = D.center || worldToLL(D.w/2, D.h/2);
   try{
-    const pr = await fetch("https://api.weather.gov/points/" + c[1].toFixed(4) + "," + c[0].toFixed(4));
+    const pr = await wxFetch("https://api.weather.gov/points/" + c[1].toFixed(4) + "," + c[0].toFixed(4));
     if(!pr.ok) throw 0;
     const pj = await pr.json();
-    const hr = await fetch(pj.properties.forecastHourly);
+    const hr = await wxFetch(pj.properties.forecastHourly);
     if(!hr.ok) throw 0;
     const hj = await hr.json();
     const now = hj.properties.periods[0];
@@ -1524,9 +1539,9 @@ async function getWeather(){
     }));
     let press = null;
     try{
-      const st = await fetch(pj.properties.observationStations);
+      const st = await wxFetch(pj.properties.observationStations);
       const sj = await st.json();
-      const ob = await fetch(sj.features[0].id + "/observations/latest");
+      const ob = await wxFetch(sj.features[0].id + "/observations/latest");
       const oj = await ob.json();
       const pa = oj.properties.barometricPressure;
       if(pa && pa.value) press = +(pa.value/3386.39).toFixed(2);   // Pa -> inHg
@@ -1861,11 +1876,12 @@ async function buildBriefing(mode){
   }
 
   L.push("");
-  L.push("STANDS AND BLINDS");
-  const stands = pins.filter(p => p.t === "stand" || p.t === "blind");
+  L.push("STANDS, BLINDS AND GROUND SPOTS");
+  const stands = pins.filter(isSpot);
   if(!stands.length) L.push("  (none marked yet)");
   for(const p of stands)
-    L.push("  • " + (p.name || "unnamed") + " @ " + fmtLL(...worldToLL(p.x, p.y)) +
+    L.push("  • " + (p.name || "unnamed") + (p.t === "ground" ? " (on the ground, ghillie)" : "") +
+           " @ " + fmtLL(...worldToLL(p.x, p.y)) +
            (p.winds && p.winds.length ? "  huntable on: " + p.winds.join(",") : "  (no wind notes)") +
            (p.note ? "  — " + p.note : ""));
   /* Terrain features are permanent facts about the ground, not things you saw on
@@ -1881,7 +1897,7 @@ async function buildBriefing(mode){
   }
   L.push("");
   L.push("SIGN AND SIGHTINGS (newest first)");
-  const obs = pins.filter(p => p.t !== "stand" && p.t !== "blind" && p.t !== "terrain")
+  const obs = pins.filter(p => !isSpot(p) && p.t !== "terrain")
     .sort((a, b) => (b.when || "").localeCompare(a.when || "")).slice(0, 60);
   if(!obs.length) L.push("  (none marked yet)");
   for(const p of obs){
@@ -1930,7 +1946,7 @@ async function buildBriefing(mode){
     /* Count and weight are both measured over the same window. They were briefly
        measured over different ones, which printed "4 routes within 150 yd, weight
        7" — a sentence that cannot be checked by the person reading it. */
-    const spots = [...pins.filter(p => p.t === "stand" || p.t === "blind" || p.t === "terrain")];
+    const spots = [...pins.filter(p => isSpot(p) || p.t === "terrain")];
     const scored = spots.map(p => ({p, w:memWeight(p, NEAR), near:memNear(p, NEAR)}))
                         .filter(o => o.near.length)
                         .sort((a, b) => b.w - a.w);
@@ -1952,7 +1968,7 @@ async function buildBriefing(mode){
              (r.phase === "in" ? "happening now" : r.days + " days out") + ")");
       L.push("    Bucks follow does, so doe travel is the infrastructure and bucks are the traffic on it.");
       for(const t of doe.sort((a, b) => oftenWeight(b.often) - oftenWeight(a.often)).slice(0, 6)){
-        const nearStands = pins.filter(p => (p.t === "stand" || p.t === "blind") &&
+        const nearStands = pins.filter(p => isSpot(p) &&
                                             distToLine(p.x, p.y, t.p) <= NEAR)
                                .map(p => (p.name || "a stand") + " at " + fmtDist(distToLine(p.x, p.y, t.p)));
         L.push("    • " + memLabel(t) +
@@ -1962,14 +1978,14 @@ async function buildBriefing(mode){
   }
 
   L.push("");
-  L.push("SIT LOG (what each stand has actually produced this season)");
+  L.push("SIT LOG (what each stand or ground spot has actually produced this season)");
   const season = inSeason(sits);
   if(!season.length) L.push("  (no sits logged yet — so stand rankings below are guesswork)");
   const byStand = [...new Set(season.map(s => s.stand).filter(Boolean))]
     .map(id => ({id, p:pins.find(x => x.id === id), st:standStats(id)}))
     .sort((a, b) => b.st.per - a.st.per);
   for(const o of byStand)
-    L.push("  • " + (o.p ? (o.p.name || "unnamed stand") : "deleted stand") + ": " +
+    L.push("  • " + (o.p ? (o.p.name || "unnamed spot") : "deleted spot") + ": " +
            o.st.sits + (o.st.sits === 1 ? " sit" : " sits") + ", " + o.st.deer + " deer, " +
            o.st.per.toFixed(1) + " per sit, last sat " + o.st.days + "d ago" +
            (o.st.hot ? "  [PRESSURED — sat " + o.st.sits + "x recently]" : ""));
@@ -1978,7 +1994,7 @@ async function buildBriefing(mode){
            ", " + (s.seen || 0) + " deer" + (s.wind ? ", wind " + s.wind + " " + s.windSpeed : "") +
            (s.temp !== null && s.temp !== undefined ? ", " + s.temp + "°" : "") +
            (s.note ? " — " + s.note : ""));
-  if(sitOpen) L.push("  (a sit is open right now at " + (sitOpen.standName || "an unset stand") + ")");
+  if(sitOpen) L.push("  (a sit is open right now at " + (sitOpen.standName || "an unset spot") + ")");
 
   L.push("");
   L.push(mode === "forecast"
@@ -2503,7 +2519,7 @@ function renderPin(box, body){
     body.append(field("Huntable on these winds", grid));
   }
 
-  if(p.t === "stand" || p.t === "blind"){
+  if(isSpot(p)){
     const st = standStats(p.id);
     body.append(el("div", {class:"stat"}, [
       st.sits ? st.sits + (st.sits === 1 ? " sit" : " sits") + " this season \u00b7 " + st.deer +
@@ -2517,9 +2533,11 @@ function renderPin(box, body){
       const risk = approachRisk(p, LASTWX.deg);
       if(risk) body.append(el("div", {class:"risk"}, [risk.text]));
     }
-    const chk = el("input", {type:"date", value:p.lastCheck || ""});
-    chk.addEventListener("input", () => { p.lastCheck = chk.value; saveState(); });
-    body.append(field("Last inspected (ladders rot)", chk));
+    if(p.t !== "ground"){
+      const chk = el("input", {type:"date", value:p.lastCheck || ""});
+      chk.addEventListener("input", () => { p.lastCheck = chk.value; saveState(); });
+      body.append(field("Last inspected (ladders rot)", chk));
+    }
 
     const linked = trails.filter(t => t.kind === "route" && (t.stands || []).includes(p.id));
     const rrow = el("div", {class:"row"});
@@ -2638,29 +2656,61 @@ function standStats(id){
           per: all.length ? deer/all.length : null,
           hot: all.length >= 3 && days !== null && days <= 7};   // sat out
 }
-function nearestStand(w){
-  let best = null, bd = Infinity;
-  for(const p of pins) if(p.t === "stand" || p.t === "blind"){
-    const d = Math.hypot(p.x-w[0], p.y-w[1]);
-    if(d < bd){ bd = d; best = p; }
-  }
-  return best;
+/* Spots sorted by distance from w, in metres. */
+function spotsNear(w){
+  return pins.filter(isSpot)
+    .map(p => ({p, m:Math.hypot(p.x-w[0], p.y-w[1]) * MPP()}))
+    .sort((a, b) => a.m - b.m);
 }
-async function startSit(){
-  const w = fix ? llToWorld(fix.lon, fix.lat) : atScreen(...mapCentre());
-  const st = nearestStand(w);
-  const wx = await getWeather().catch(() => null);
+const GROUND_REUSE_M = 50 * 0.9144;     // a ground sit within 50 yd joins that spot
+/* Build 42. Starting a sit used to file it under the nearest stand however far
+   away it was, so a ghillie sit 600 yd from anything counted as that stand's.
+   Steven chose to be asked every time: one sheet, the nearest spots with their
+   distances, and one big "on the ground right here" button. Still no typing.
+
+   The sit is recorded the moment you choose. Weather is filled in afterwards;
+   it used to be awaited first, and a cold offline start could hang there. */
+function startSit(){
+  const here = fix ? llToWorld(fix.lon, fix.lat) : atScreen(...mapCentre());
+  const near = spotsNear(here);
+  const dlg = document.getElementById("sitdlg");
+  const list = document.getElementById("sitchoices");
+  list.textContent = "";
+  document.getElementById("sitwhere").textContent = fix
+    ? "Distances are from your GPS position."
+    : "No GPS fix \u2014 distances are from the centre of the map.";
+  const pick = (fn) => () => { dlg.close(); fn(); };
+
+  const g = near.find(o => o.p.t === "ground" && o.m <= GROUND_REUSE_M);
+  list.append(el("button", {class:"btn go", type:"button", onclick:pick(() => {
+    const spot = g ? g.p : dropPin(here, "ground",
+      {name:"Ground " + (pins.filter(p => p.t === "ground").length + 1)});
+    openSit(spot);
+  })}, [g ? "On the ground \u2014 " + (g.p.name || "ground spot") + " (" + fmtDist(g.m) + ")"
+          : "On the ground \u2014 right here (new spot)"]));
+
+  for(const o of near.filter(o => o !== g).slice(0, 4))
+    list.append(el("button", {class:"btn", type:"button", onclick:pick(() => openSit(o.p))},
+      [(o.p.name || PINS[o.p.t].label) + " \u2014 " + fmtDist(o.m) +
+       (o.p.t === "ground" ? " (ground)" : "")]));
+  dlg.showModal();
+}
+function openSit(spot){
   const now = new Date(), mn = moonInfo(now);
   sitOpen = {
-    id:newId("s"), stand:st ? st.id : null, standName:st ? (st.name || "unnamed") : "",
+    id:newId("s"), stand:spot ? spot.id : null, standName:spot ? (spot.name || "unnamed") : "",
     date:now.toISOString().slice(0,10), in:hhmm(now), out:"",
-    wind:wx ? wx.now.dir : "", windSpeed:wx ? wx.now.wind : "",
-    temp:wx ? wx.now.temp : null, sky:wx ? wx.now.sky : "",
+    wind:"", windSpeed:"", temp:null, sky:"",
     moon:Math.round(mn.illum*100), seen:0, note:""
   };
   saveState(); renderSits();
-  toast(st ? "Sit started at " + (st.name || "the nearest stand") + "."
-           : "Sit started. No stand nearby — pick one in the log.");
+  toast("Sit started at " + (sitOpen.standName || "that spot") + ".");
+  const id = sitOpen.id;
+  getWeather().catch(() => null).then(wx => {
+    if(!wx || !sitOpen || sitOpen.id !== id) return;
+    Object.assign(sitOpen, {wind:wx.now.dir, windSpeed:wx.now.wind, temp:wx.now.temp, sky:wx.now.sky});
+    saveState(); renderSits();
+  });
 }
 function endSit(){
   if(!sitOpen) return;
@@ -2762,8 +2812,8 @@ function renderSits(){
 
   if(sitOpen){
     const sel = el("select", {});
-    sel.appendChild(el("option", {value:""}, ["— pick a stand —"]));
-    for(const p of pins) if(p.t === "stand" || p.t === "blind"){
+    sel.appendChild(el("option", {value:""}, ["— pick a spot —"]));
+    for(const p of pins) if(isSpot(p)){
       const o = el("option", {value:p.id}, [p.name || PINS[p.t].label]);
       if(p.id === sitOpen.stand) o.selected = true;
       sel.appendChild(o);
@@ -2774,7 +2824,7 @@ function renderSits(){
       sitOpen.standName = p ? (p.name || "unnamed") : "";
       saveState();
     });
-    box.append(field("Stand", sel));
+    box.append(field("Where", sel));
     const seen = el("input", {type:"number", min:"0", step:"1", value:String(sitOpen.seen || 0)});
     seen.addEventListener("input", () => { sitOpen.seen = Math.max(0, Number(seen.value) || 0); saveState(); });
     box.append(field("Deer seen so far", seen));
@@ -3971,6 +4021,35 @@ async function checkForUpdate(){
    stays deleted, and if you walk a creek and replace a stretch your version is
    never overwritten. New seed features added in a later build still come in,
    because their ids are not in the list yet. */
+/* ---------- one-time fixes to the lines that came with the map pack ----------
+   Build 43. Steven's rule: nothing on the map runs past the property line. One
+   pack trail (t0, along the west line) wandered up to 6 yd outside it. Rather
+   than cut a trail he walks into three stubs, the four stray points are moved
+   onto the line itself. Applied once, offline-safe, and only where the line is
+   still exactly as the pack shipped it: a line he has walked or edited is his. */
+const PACK_FIXES = [
+  {key:"fix:t0-propline", id:"t0",
+   prev:[[229.77576309838548,654.5503302203099],[229.77576309838548,654.5503302203099],[222.80117392598024,656.6168751602818],[216.47238004731625,659.5875335114914],[212.1,670.2],[209.1,739.6],[212.3,768.8],[214.7969649513472,780.1155991291506],[212.1,795.1],[206.9,842.9],[213.1,852],[226.9,857.9],[268.6,851.5],[298.8,839.3]],
+   next:[[229.77576309838548,654.5503302203099],[229.77576309838548,654.5503302203099],[222.80117392598024,656.6168751602818],[216.47238004731625,659.5875335114914],[213.41,670.25],[210.72,739.66],[212.3,768.8],[214.7969649513472,780.1155991291506],[212.1,795.1],[206.9,842.9],[213.11,851.62],[227.09,852.07],[268.6,851.5],[298.8,839.3]]}
+];
+function applyPackFixes(){
+  if(!D) return;
+  let n = 0, ran = 0;
+  for(const f of PACK_FIXES){
+    if(seedDone.includes(f.key)) continue;
+    ran++;
+    const t = trails.find(x => x.id === f.id);
+    if(t && t.p.length === f.prev.length &&
+       f.prev.every((c, i) => Math.hypot(c[0]-t.p[i][0], c[1]-t.p[i][1]) < 1)){
+      t.p = f.next.map(c => c.slice()); n++;
+    }
+    seedDone = [...seedDone, f.key];
+  }
+  if(!ran) return;
+  saveState();
+  if(n){ syncList(); draw(); toast("Moved a pack trail back inside the property line."); }
+}
+
 const SEED_URL = "seed.geojson";
 async function mergeSeed(){
   if(!D) return;
@@ -3981,10 +4060,46 @@ async function mergeSeed(){
     g = await r.json();
   }catch(_){ return; }                     // offline on a first run: try again next boot
   const done = new Set(seedDone);
-  let nt = 0, np = 0;
+  let nt = 0, np = 0, nr = 0;
   for(const f of (g.features || [])){
     const pr = f.properties || {}, gm = f.geometry;
-    if(!gm || !pr.id || done.has(pr.id)) continue;
+    if(!gm || !pr.id) continue;
+    /* A seed line can be reshaped in a later build (build 43 clipped West Creek
+       to the property line). Swap the new shape in only where this device still
+       has the old one exactly as shipped: a line you walked, edited or deleted
+       is yours and is left alone. */
+    const near = (c, x, y) => { const w = llToWorld(c[0], c[1]); return Math.hypot(w[0]-x, w[1]-y) < 1; };
+    /* Steven's rule (build 43): nothing on the map runs past the property line.
+       Seed pins outside it are retired, and taken off a device only where they
+       still sit exactly where they shipped. */
+    if(pr.retire){
+      if(gm.type === "Point"){
+        const i = pins.findIndex(x => x.id === pr.id && near(gm.coordinates, x.x, x.y));
+        if(i >= 0){ pins.splice(i, 1); nr++; }
+      }
+      done.add(pr.id);
+      continue;
+    }
+    /* A piece split off an older seed line arrives only where that line was
+       reshaped by us (or never arrived). If he edited or deleted the original,
+       adding the piece would duplicate or resurrect it. */
+    if(pr.splitFrom && !done.has(pr.id) && done.has(pr.splitFrom)){
+      const src = g.features.find(x => x.properties && x.properties.id === pr.splitFrom);
+      const t = trails.find(x => x.id === pr.splitFrom);
+      const shaped = t && src && t.p.length === src.geometry.coordinates.length &&
+                     src.geometry.coordinates.every((c, i) => near(c, t.p[i][0], t.p[i][1]));
+      if(!shaped){ done.add(pr.id); continue; }
+    }
+    if(done.has(pr.id)){
+      const t = Array.isArray(pr.prev) && gm.type === "LineString" && trails.find(x => x.id === pr.id);
+      if(t && t.p.length === pr.prev.length &&
+         pr.prev.every((c, i) => { const w = llToWorld(c[0], c[1]);
+                                   return Math.hypot(w[0]-t.p[i][0], w[1]-t.p[i][1]) < 1; })){
+        t.p = gm.coordinates.map(c => llToWorld(c[0], c[1]));
+        nr++;
+      }
+      continue;
+    }
     if(gm.type === "LineString" && gm.coordinates.length >= 2){
       trails.push({id:pr.id, p:gm.coordinates.map(c => llToWorld(c[0], c[1])),
                    name:pr.name || "", kind:KINDS[pr.type] ? pr.type : "trail", seed:true});
@@ -3997,8 +4112,10 @@ async function mergeSeed(){
     }else continue;
     done.add(pr.id);
   }
-  if(!nt && !np) return;
   seedDone = [...done];
+  if(nr){ saveState(); syncList(); renderInsp(); draw();
+          toast("Updated " + nr + (nr === 1 ? " feature" : " features") + " that ship with the map to stop at the property line."); }
+  if(!nt && !np){ saveState(); return; }
   saveState(); syncList(); renderSits(); draw();
   const bits = [];
   if(nt) bits.push(nt + (nt === 1 ? " line" : " lines"));
@@ -4060,6 +4177,7 @@ async function loadPackFile(file){
     ensurePersist();
     if(!sameGround) await DB.del("state");
     startMap(pack, sameGround ? prev : null);
+    applyPackFixes();
     await mergeSeed();
     toast(sameGround ? "Map updated \u2014 your pins and lines are untouched."
                      : "Map loaded. It stays on this device.");
@@ -4135,7 +4253,7 @@ window.addEventListener("orientationchange", () => setTimeout(() => { placeInspe
   resize();
   try{
     const pack = await DB.get("pack");
-    if(pack){ startMap(pack, await DB.get("state")); await mergeSeed(); }
+    if(pack){ startMap(pack, await DB.get("state")); applyPackFixes(); await mergeSeed(); }
   }catch(_){}
   ensurePersist();
   renderSync();

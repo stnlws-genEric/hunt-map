@@ -1,6 +1,6 @@
 {
  "type": "FeatureCollection",
- "note": "Seed data that ships with Hunt Map. Merged on boot by stable id; never merged twice.",
+ "note": "Seed data that ships with Hunt Map. Merged on boot by stable id; never merged twice. A feature with 'prev' replaces that older shape on devices that still have it untouched.",
  "features": [
   {
    "type": "Feature",
@@ -9,13 +9,10 @@
     "kind": "creek",
     "type": "creek",
     "source": "traced by Steven on the aerial, 1 Oct 2026",
-    "length_yd": 945,
+    "length_yd": 497,
     "id": "seed:creek:north-creek-1",
-    "note": "[traced by Steven on the aerial, 1 Oct 2026]"
-   },
-   "geometry": {
-    "type": "LineString",
-    "coordinates": [
+    "note": "[traced by Steven on the aerial, 1 Oct 2026]",
+    "prev": [
      [
       -85.214562,
       31.50759
@@ -68,6 +65,86 @@
       -85.206267,
       31.509053
      ]
+    ],
+    "clipped": "to the property line, build 43; the stretch across the neighbour's corner is cut out"
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      -85.211154,
+      31.508826
+     ],
+     [
+      -85.210774,
+      31.509063
+     ],
+     [
+      -85.210277,
+      31.509174
+     ],
+     [
+      -85.209333,
+      31.509236
+     ],
+     [
+      -85.208689,
+      31.509417
+     ],
+     [
+      -85.207581,
+      31.509438
+     ],
+     [
+      -85.206734,
+      31.509118
+     ],
+     [
+      -85.206637,
+      31.509022
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "North Creek",
+    "kind": "creek",
+    "type": "creek",
+    "source": "traced by Steven on the aerial, 1 Oct 2026",
+    "length_yd": 318,
+    "id": "seed:creek:north-creek-west-1",
+    "splitFrom": "seed:creek:north-creek-1",
+    "note": "[traced by Steven on the aerial, 1 Oct 2026; west piece, split at the property line in build 43]"
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      -85.214562,
+      31.50759
+     ],
+     [
+      -85.214228,
+      31.507646
+     ],
+     [
+      -85.213927,
+      31.507993
+     ],
+     [
+      -85.213772,
+      31.508077
+     ],
+     [
+      -85.212078,
+      31.50825
+     ],
+     [
+      -85.21181,
+      31.508417
+     ]
     ]
    }
   },
@@ -79,11 +156,8 @@
     "type": "creek",
     "source": "USGS NHD, confirmed against the DEM (12 m median offset)",
     "id": "seed:creek:west-creek-abbie-creek-tributary-2",
-    "note": "[USGS NHD, confirmed against the DEM (12 m median offset)]"
-   },
-   "geometry": {
-    "type": "LineString",
-    "coordinates": [
+    "note": "[USGS NHD, confirmed against the DEM (12 m median offset)]",
+    "prev": [
      [
       -85.208918,
       31.501172
@@ -152,6 +226,60 @@
       -85.215531,
       31.507875
      ]
+    ],
+    "clipped": "to the property line, build 43"
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      -85.211689,
+      31.504782
+     ],
+     [
+      -85.21202,
+      31.505111
+     ],
+     [
+      -85.212403,
+      31.505342
+     ],
+     [
+      -85.2129,
+      31.505506
+     ],
+     [
+      -85.213281,
+      31.505864
+     ],
+     [
+      -85.213443,
+      31.506645
+     ],
+     [
+      -85.213556,
+      31.507069
+     ],
+     [
+      -85.213939,
+      31.507344
+     ],
+     [
+      -85.214278,
+      31.507442
+     ],
+     [
+      -85.214772,
+      31.507654
+     ],
+     [
+      -85.215177,
+      31.507764
+     ],
+     [
+      -85.215335,
+      31.507814
+     ]
     ]
    }
   },
@@ -163,7 +291,9 @@
     "note": "low crossing in a ridge — deer cross ridges here [computed from your DEM]",
     "elev_ft": 321,
     "source": "computed from your DEM",
-    "id": "seed:terr:saddle-3"
+    "id": "seed:terr:saddle-3",
+    "retire": true,
+    "retired": "outside the property line, build 43"
    },
    "geometry": {
     "type": "Point",
@@ -181,7 +311,9 @@
     "note": "flat shelf on a slope — bedding and sidehill travel [computed from your DEM]",
     "elev_ft": 288,
     "source": "computed from your DEM",
-    "id": "seed:terr:bench-4"
+    "id": "seed:terr:bench-4",
+    "retire": true,
+    "retired": "outside the property line, build 43"
    },
    "geometry": {
     "type": "Point",
@@ -199,7 +331,9 @@
     "note": "flat shelf on a slope — bedding and sidehill travel [computed from your DEM]",
     "elev_ft": 315,
     "source": "computed from your DEM",
-    "id": "seed:terr:bench-5"
+    "id": "seed:terr:bench-5",
+    "retire": true,
+    "retired": "outside the property line, build 43"
    },
    "geometry": {
     "type": "Point",
@@ -271,7 +405,9 @@
     "note": "ridge finger — deer travel the nose and the wind stays steady [computed from your DEM]",
     "elev_ft": 317,
     "source": "computed from your DEM",
-    "id": "seed:terr:spur-9"
+    "id": "seed:terr:spur-9",
+    "retire": true,
+    "retired": "outside the property line, build 43"
    },
    "geometry": {
     "type": "Point",
