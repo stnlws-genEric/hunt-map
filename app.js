@@ -1,7 +1,7 @@
 "use strict";
 /* Hunt Map — offline field map and editor. All data stays on this device. */
 
-const BUILD = 47;
+const BUILD = 48;
 const R = 6378137;
 const COARSE = matchMedia("(pointer: coarse)").matches;
 const GRAB = COARSE ? 22 : 15;          // finger vs mouse
@@ -3966,6 +3966,9 @@ function stampChanges(){
       if(graves[r.id]){ delete graves[r.id]; r.m = now; continue; }
       if(!r.m){ r.m = now; continue; }
       if(!prev) continue;
+      /* m:1 is a map-pack or seed record arriving untouched: it is the original,
+         not an edit, and must stay the oldest version anywhere (build 48) */
+      if(prev[r.id] === undefined && r.m === 1) continue;
       if(prev[r.id] === undefined || prev[r.id] !== cur[name][r.id]) r.m = now;
     }
     if(prev) for(const id in prev) if(cur[name][id] === undefined) graves[id] = now;
@@ -4246,6 +4249,10 @@ async function checkForUpdate(){
    shape: a line he has walked or edited since is his. */
 const T0_PACK = [[229.77576309838548,654.5503302203099],[229.77576309838548,654.5503302203099],[222.80117392598024,656.6168751602818],[216.47238004731625,659.5875335114914],[212.1,670.2],[209.1,739.6],[212.3,768.8],[214.7969649513472,780.1155991291506],[212.1,795.1],[206.9,842.9],[213.1,852],[226.9,857.9],[268.6,851.5],[298.8,839.3]];
 const PACK_FIXES = [
+  /* Build 48. Steven deleted pack lines t53 and t66 on 2-3 Oct. Maycie's phone,
+     set up fresh on build 47, re-sent them as brand new and they came back.
+     Delete them again, once, where they are still exactly as the pack has them. */
+  {key:"fix:t53-t66-redelete", remove:["t53", "t66"]},
   {key:"fix:t0-restore", id:"t0",
    prev:[[229.77576309838548,654.5503302203099],[229.77576309838548,654.5503302203099],[222.80117392598024,656.6168751602818],[216.47238004731625,659.5875335114914],[213.41,670.25],[210.72,739.66],[212.3,768.8],[214.7969649513472,780.1155991291506],[212.1,795.1],[206.9,842.9],[213.11,851.62],[227.09,852.07],[268.6,851.5],[298.8,839.3]],
    next:T0_PACK}
@@ -4256,6 +4263,17 @@ function applyPackFixes(){
   for(const f of PACK_FIXES){
     if(seedDone.includes(f.key)) continue;
     ran++;
+    if(f.remove){
+      for(const id of f.remove){
+        const src = (D.trails || []).find(x => x.id === id), i = trails.findIndex(x => x.id === id);
+        if(src && i >= 0 && trails[i].p.length === src.p.length &&
+           src.p.every((c, j) => Math.hypot(c[0]-trails[i].p[j][0], c[1]-trails[i].p[j][1]) < .01)){
+          trails.splice(i, 1); n++;
+        }
+      }
+      seedDone = [...seedDone, f.key];
+      continue;
+    }
     const t = trails.find(x => x.id === f.id);
     if(t && t.p.length === f.prev.length &&
        f.prev.every((c, i) => Math.hypot(c[0]-t.p[i][0], c[1]-t.p[i][1]) < 1)){
@@ -4265,7 +4283,7 @@ function applyPackFixes(){
   }
   if(!ran) return;
   saveState();
-  if(n){ syncList(); draw(); toast("Put a pack trail back the way it came."); }
+  if(n){ syncList(); draw(); toast("Tidied " + n + (n === 1 ? " trail line" : " trail lines") + " from the map pack."); }
 }
 
 const SEED_URL = "seed.geojson";
@@ -4320,12 +4338,12 @@ async function mergeSeed(){
     }
     if(gm.type === "LineString" && gm.coordinates.length >= 2){
       trails.push({id:pr.id, p:gm.coordinates.map(c => llToWorld(c[0], c[1])),
-                   name:pr.name || "", kind:KINDS[pr.type] ? pr.type : "trail", seed:true});
+                   name:pr.name || "", kind:KINDS[pr.type] ? pr.type : "trail", seed:true, m:1});
       nt++;
     }else if(gm.type === "Point"){
       const xy = llToWorld(gm.coordinates[0], gm.coordinates[1]);
       const pin = pinFromProps(xy[0], xy[1], pr);
-      pin.id = pr.id; pin.seed = true;
+      pin.id = pr.id; pin.seed = true; pin.m = 1;          // same reason as pack lines
       pins.push(pin); np++;
     }else continue;
     done.add(pr.id);
@@ -4345,8 +4363,12 @@ async function mergeSeed(){
 function startMap(pack, state){
   D = pack;
   D.center = worldToLL(D.w/2, D.h/2);
+  /* m:1, not "now". Build 48: a phone set up fresh used to stamp every line in
+     the map pack as edited this second, so its first sync overwrote everyone's
+     real edits with the pack's originals and brought back lines Steven had
+     deleted. A pack line is the oldest possible version of itself. */
   trails = (state && state.trails) || (pack.trails || []).map((t,i) =>
-    ({id:t.id || ("t"+i), p:t.p, name:t.name || "", kind:KINDS[t.kind] ? t.kind : "trail"}));
+    ({id:t.id || ("t"+i), p:t.p, name:t.name || "", kind:KINDS[t.kind] ? t.kind : "trail", m:1}));
   pins = (state && state.pins) || pack.pins || [];
   sits = (state && state.sits) || [];
   seedDone = (state && state.seedDone) || [];
