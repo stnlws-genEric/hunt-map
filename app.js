@@ -1,7 +1,7 @@
 "use strict";
 /* Hunt Map — offline field map and editor. All data stays on this device. */
 
-const BUILD = 44;
+const BUILD = 47;
 const R = 6378137;
 const COARSE = matchMedia("(pointer: coarse)").matches;
 const GRAB = COARSE ? 22 : 15;          // finger vs mouse
@@ -260,7 +260,80 @@ function sunTimes(date, lat, lon){
   }
   return out;
 }
+/* ---------- moon times and solunar periods (build 47) ----------
+   Worked out on the phone, offline, the same way the solunar tables are: majors
+   are the two hours centred on the moon overhead and underfoot, minors the hour
+   centred on moonrise and moonset. No web source needed and none would be more
+   precise; the moon's position is a few lines of orbital maths. The series
+   carries the moon's six largest wobbles, which puts every time within a few
+   minutes of the observatory figures: far finer than the periods themselves. */
+function moonAlt(date, lat, lon){
+  const rad = Math.PI/180, d = date.valueOf()/86400000 - 0.5 + 2440588 - 2451545;
+  const L = rad*(218.316 + 13.176396*d), M = rad*(134.963 + 13.064993*d), F = rad*(93.272 + 13.229350*d);
+  const Dm = rad*(297.850 + 12.190749*d), Ms = rad*(357.529 + 0.98560028*d), sin = Math.sin, cos = Math.cos;
+  /* the six largest periodic terms (Meeus, ch. 47): enough for a couple of minutes */
+  const l = L + rad*(6.289*sin(M) + 1.274*sin(2*Dm - M) + 0.658*sin(2*Dm) + 0.214*sin(2*M)
+                     - 0.186*sin(Ms) - 0.114*sin(2*F));
+  const b = rad*(5.128*sin(F) + 0.281*sin(M + F) + 0.278*sin(M - F) + 0.173*sin(2*Dm - F)), e = rad*23.4397;
+  const dist = 385001 - 20905*cos(M) - 3699*cos(2*Dm - M) - 2956*cos(2*Dm);
+  const ra = Math.atan2(Math.sin(l)*Math.cos(e) - Math.tan(b)*Math.sin(e), Math.cos(l));
+  const dec = Math.asin(Math.sin(b)*Math.cos(e) + Math.cos(b)*Math.sin(e)*Math.sin(l));
+  const H = rad*(280.16 + 360.9856235*d) + lon*rad - ra, phi = lat*rad;
+  let h = Math.asin(Math.sin(phi)*Math.sin(dec) + Math.cos(phi)*Math.cos(dec)*Math.cos(H));
+  h -= Math.asin(6378.137/dist) * Math.cos(h);                         // parallax: the moon is close
+  return h / rad;                                                      // degrees
+}
+/* Every moon event in the local day containing `day`. Scans in 10-minute steps,
+   then pins each event down: a crossing by interpolation, a peak or trough by a
+   parabola through the three samples around it. */
+function moonEvents(day, lat, lon){
+  const t0 = new Date(day); t0.setHours(0, 0, 0, 0);
+  const step = 10*60000, n = 24*6, H0 = -0.567 - 0.2725;                // upper limb on the horizon, after refraction
+  const a = [];
+  for(let i = -1; i <= n + 1; i++) a.push(moonAlt(new Date(t0.getTime() + i*step), lat, lon));
+  const at = i => new Date(t0.getTime() + i*step);
+  const ev = [];
+  for(let k = 1; k <= n; k++){
+    const y0 = a[k-1], y1 = a[k], y2 = a[k+1];
+    if((y1 - H0) <= 0 && (y2 - H0) > 0) ev.push({kind:"rise", at:at(k-1 + (H0 - y1)/(y2 - y1))});
+    if((y1 - H0) > 0 && (y2 - H0) <= 0) ev.push({kind:"set",  at:at(k-1 + (H0 - y1)/(y2 - y1))});
+    const den = y0 - 2*y1 + y2;
+    if(y1 > y0 && y1 >= y2 && den) ev.push({kind:"overhead",  at:at(k-1 + .5*(y0 - y2)/den)});
+    if(y1 < y0 && y1 <= y2 && den) ev.push({kind:"underfoot", at:at(k-1 + .5*(y0 - y2)/den)});
+  }
+  return ev.filter(e => e.at >= t0 && e.at < new Date(t0.getTime() + 864e5)).sort((x, y) => x.at - y.at);
+}
+const SOL_CACHE = new Map();
+function solunarDay(day, lat, lon){
+  const k = new Date(day).toDateString() + lat.toFixed(3) + lon.toFixed(3);
+  if(!SOL_CACHE.has(k)){
+    const per = moonEvents(day, lat, lon).map(e => {
+      const major = e.kind === "overhead" || e.kind === "underfoot", half = (major ? 60 : 30) * 60000;
+      return {kind:e.kind, major, at:e.at, from:new Date(e.at - half), to:new Date(+e.at + half)};
+    });
+    SOL_CACHE.set(k, per);
+  }
+  return SOL_CACHE.get(k);
+}
+/* periods touching [a, b): the day before and after too, since a period near
+   midnight belongs to both */
+function solunarIn(a, b, lat, lon){
+  const out = [];
+  for(const off of [-1, 0, 1]){
+    const d = new Date(a); d.setDate(d.getDate() + off);
+    for(const p of solunarDay(d, lat, lon)) if(p.from < b && p.to > a) out.push(p);
+  }
+  return out;
+}
+const SOL_WORD = {overhead:"moon overhead", underfoot:"moon underfoot", rise:"moonrise", set:"moonset"};
 const hhmm = d => d ? d.toLocaleTimeString([], {hour:"numeric", minute:"2-digit"}) : "—";
+function solunarLines(day, lat, lon){
+  const per = solunarDay(day, lat, lon);
+  const fmt = p => hhmm(p.from) + "–" + hhmm(p.to) + " (" + SOL_WORD[p.kind] + " " + hhmm(p.at) + ")";
+  const maj = per.filter(p => p.major), min = per.filter(p => !p.major);
+  return ["Solunar majors: " + (maj.length ? maj.map(fmt).join(", ") : "none this day"),
+          "Solunar minors: " + (min.length ? min.map(fmt).join(", ") : "none this day")];
+}
 const degToCompass = d => WINDS.concat(WINDS)[Math.round(((d % 360) + 360) % 360 / 45) % 8];
 
 /* ---------- rendering ---------- */
@@ -469,7 +542,9 @@ function draw(){
       ctx.strokeStyle = css("--danger"); ctx.lineWidth = 3.4; ctx.stroke();
     }
   }
+  drawRecovery("lines");                         // under the pins, so lines never cross an icon
   if(layers.pins) for(const p of pins) if(pinShown(p)) drawPin(p);
+  drawRecovery("marks");
   drawSitSpots();
   if(fix) drawFix();
   if(tool === "measure") drawMeasure();
@@ -492,6 +567,60 @@ function roundRect(x, y, w, h, r){
   ctx.arcTo(x,   y,   x+w, y,   r);
   ctx.closePath();
 }
+/* ---------- shot and recovery marks (build 45) ----------
+   Shot from, hit and found live on the kill pin but were only ever shown as
+   text. Now they draw on the map while that kill pin is selected, and only
+   then: the shot as a dashed line, the run as a dotted red one. Tap away and
+   they go, so a season of kills does not bury the map in arrows. */
+function drawRecovery(part){
+  const p = selPin && pins.find(x => x.id === selPin);
+  if(!p || p.t !== "kill" || !layers.pins) return;
+  const S = Array.isArray(p.shotFrom) ? p.shotFrom : null,
+        Hh = Array.isArray(p.hitAt) ? p.hitAt : null,
+        F = Array.isArray(p.foundAt) ? p.foundAt : null;
+  if(!S && !Hh && !F) return;
+  const hit = Hh || [p.x, p.y];
+  ctx.save();
+  ctx.lineCap = "round";
+  const seg = (a, b, col, dash) => {
+    ctx.setLineDash([]); ctx.strokeStyle = "rgba(10,12,8,.75)"; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(sx(a[0]), sy(a[1])); ctx.lineTo(sx(b[0]), sy(b[1])); ctx.stroke();
+    ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.moveTo(sx(a[0]), sy(a[1])); ctx.lineTo(sx(b[0]), sy(b[1])); ctx.stroke();
+  };
+  if(part === "lines"){
+    if(S) seg(S, hit, "#F2EAD8", [8, 6]);
+    if(F) seg(hit, F, "#D8322A", [2, 6]);
+    ctx.restore();
+    return;
+  }
+  ctx.setLineDash([]);
+  /* A shot from a stand or ground spot lands on top of that pin and its name
+     label; there the dot is dropped and the label goes underneath instead. */
+  const mark = (w, label, fill) => {
+    const X = sx(w[0]), Y = sy(w[1]);
+    const onPin = pins.some(q => q.id !== p.id && pinShown(q) && Math.hypot(sx(q.x)-X, sy(q.y)-Y) < 16);
+    ctx.font = "600 11px 'IBM Plex Mono',monospace"; ctx.textBaseline = "middle";
+    const wd = ctx.measureText(label).width + 8;
+    if(onPin){
+      ctx.textAlign = "center";
+      ctx.fillStyle = "rgba(10,12,8,.82)"; ctx.fillRect(X - wd/2, Y + 17, wd, 16);
+      ctx.fillStyle = "#F2EAD8"; ctx.fillText(label, X, Y + 25);
+      return;
+    }
+    ctx.fillStyle = fill; ctx.strokeStyle = "rgba(10,12,8,.85)"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(X, Y, 6.5, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.textAlign = "left";
+    ctx.fillStyle = "rgba(10,12,8,.82)"; ctx.fillRect(X + 10, Y - 8, wd, 16);
+    ctx.fillStyle = "#F2EAD8"; ctx.fillText(label, X + 14, Y);
+  };
+  if(S) mark(S, "Shot from", "#F2EAD8");
+  /* the kill pin sits on the hit spot; only mark it separately if it has moved */
+  if(Hh && Math.hypot(Hh[0]-p.x, Hh[1]-p.y) * view.k > 8) mark(Hh, "Hit", "#D8322A");
+  if(F) mark(F, "Found", "#D8322A");
+  ctx.restore();
+}
+
 function drawPin(p){
   const X = sx(p.x), Y = sy(p.y);
   if(X < -48 || X > W+48 || Y < -48 || Y > H+48) return;
@@ -754,16 +883,18 @@ function syncPlacing(){
   document.getElementById("placecoord").textContent = txt;
   const mov = placing && placing.what === "movepin";
   const rec = placing && placing.what === "recovery";
+  const sk = placing && placing.what === "sitkill";
   /* "Placing" is a static word in the markup, so a recovery label was reading
      "Placing Marking shot from". Swap the lead word instead of stacking verbs. */
   const lead = document.getElementById("placelead");
-  lead.firstChild.nodeValue = mov ? "Moving " : rec ? "Marking " : "Placing ";
+  lead.firstChild.nodeValue = mov ? "Moving " : (rec || sk) ? "Marking " : "Placing ";
   document.getElementById("placewhat").textContent =
-    mov ? placing.label
-        : rec ? placing.label.toLowerCase()
-              : (PINS[document.getElementById("pintype").value] || PINS.note).label;
+    sk ? "where the deer was hit"
+       : mov ? placing.label
+       : rec ? placing.label.toLowerCase()
+             : (PINS[document.getElementById("pintype").value] || PINS.note).label;
   document.getElementById("placego").textContent =
-    mov ? "Move it here" : rec ? "Mark here" : "Place here";
+    sk ? "Hit here" : mov ? "Move it here" : rec ? "Mark here" : "Place here";
 }
 
 /* ---------- hit tests ---------- */
@@ -838,7 +969,7 @@ function restore(s){
    write finishes, so the real fix is not to be holding anything when it fires. */
 function after(msg){
   saveState(); flushSave();
-  syncList(); renderInsp(); renderSits(); renderPinKinds(); renderLineKinds(); draw();
+  syncList(); renderInsp(); renderSits(); renderPinKinds(); renderWho(); renderLineKinds(); draw();
   if(msg) toast(msg);
 }
 
@@ -1394,6 +1525,7 @@ function dropPin(world, type, extra){
   if(DIRECTIONAL.has(type)){ p.dir = 0; p.count = 1; p.sexage = "unknown"; p.tod = todNow(); }
   if(type === "stand") p.winds = [];
   if(type === "ground" && !(extra && "when" in extra)) p.when = "";
+  if(myName && !p.by) p.by = myName;
   pins.push(p); selPin = p.id; selT.clear(); primary = null;
   after(null);
   return p;
@@ -1755,6 +1887,16 @@ function scoreHour(p, win, idx){
   if(suits){ s += 16; plus.push(d8 + " suits " + suits.join(" and ")); }
   else if(d8){ s -= 8; minus.push(d8 + " fits none of your stands"); }
 
+  /* Solunar, at Steven's call (build 47). Kept modest on purpose: the field
+     evidence for moon timing is thin, so a major can lift an hour but can never
+     outvote the wind or the light. His sit log records the period of every sit,
+     so his own ground can confirm or retire this. */
+  const c0 = D.center || worldToLL(D.w/2, D.h/2);
+  const sol = solunarIn(t, new Date(t.getTime() + 36e5), c0[1], c0[0]);
+  const mj = sol.find(q => q.major), mn2 = sol.find(q => !q.major);
+  if(mj){ s += 8; plus.push("solunar major (" + SOL_WORD[mj.kind] + ")"); }
+  else if(mn2){ s += 4; plus.push("solunar minor (" + SOL_WORD[mn2.kind] + ")"); }
+
   if(/thunder|heavy rain/.test(sky))      { s -= 25; minus.push("storm"); }
   else if(/rain|shower/.test(sky))        { s -= 6;  minus.push("wet"); }
   else if(/cloud|overcast/.test(sky))     { s += 6;  plus.push("overcast"); }
@@ -1789,6 +1931,7 @@ async function buildBriefing(mode){
     L.push("Legal light that day: " + hhmm(ll.on) + " to " + hhmm(ll.off) +
            " (30 min either side of the sun — confirm against this year's regs)");
     L.push("Moon: " + mn.name + ", " + Math.round(mn.illum*100) + "% lit, day " + mn.age.toFixed(1) + " of cycle");
+    for(const s of solunarLines(win.day, c[1], c[0])) L.push(s);
 
     if(!wx){
       L.push("");
@@ -1845,6 +1988,14 @@ async function buildBriefing(mode){
     L.push("Light: dawn " + hhmm(sun.dawn) + ", sunrise " + hhmm(sun.sunrise) +
            ", sunset " + hhmm(sun.sunset) + ", dusk " + hhmm(sun.dusk));
     L.push("Moon: " + mn.name + ", " + Math.round(mn.illum*100) + "% lit, day " + mn.age.toFixed(1) + " of cycle");
+    for(const s of solunarLines(now, c[1], c[0])) L.push(s);
+    {
+      const cur = solunarIn(now, new Date(now.getTime() + 1), c[1], c[0])[0];
+      const nxt = [0, 1].flatMap(o => { const d = new Date(now); d.setDate(d.getDate() + o); return solunarDay(d, c[1], c[0]); })
+                        .find(p => p.from > now);
+      L.push(cur ? "Right now: inside a solunar " + (cur.major ? "major" : "minor") + " (" + SOL_WORD[cur.kind] + ") until " + hhmm(cur.to)
+                 : "Right now: between periods" + (nxt ? "; next is a " + (nxt.major ? "major" : "minor") + " at " + hhmm(nxt.from) : ""));
+    }
     if(ll.on && ll.off)
       L.push("Legal light (AL: 30 min either side of the sun): " + hhmm(ll.on) + " to " + hhmm(ll.off) +
              " — confirm against this year's regs.");
@@ -1910,6 +2061,7 @@ async function buildBriefing(mode){
     if(typeof p.dir === "number") bits.push("moving " + degToCompass(p.dir) + " (" + p.dir + "°)");
     bits.push("@ " + fmtLL(...worldToLL(p.x, p.y)));
     if(p.acc) bits.push(fmtAcc(p.acc));
+    if(p.by) bits.push("by " + p.by);
     L.push("  • " + bits.join(", ") + (p.note ? " — " + p.note : ""));
   }
   L.push("");
@@ -1982,7 +2134,7 @@ async function buildBriefing(mode){
   const season = inSeason(sits);
   if(!season.length) L.push("  (no sits logged yet — so stand rankings below are guesswork)");
   const byStand = [...new Set(season.map(s => s.stand).filter(Boolean))]
-    .map(id => ({id, p:pins.find(x => x.id === id), st:standStats(id)}))
+    .map(id => ({id, p:pins.find(x => x.id === id), st:standStats(id, true)}))
     .sort((a, b) => b.st.per - a.st.per);
   for(const o of byStand)
     L.push("  • " + (o.p ? (o.p.name || "unnamed spot") : "deleted spot") + ": " +
@@ -1990,8 +2142,9 @@ async function buildBriefing(mode){
            o.st.per.toFixed(1) + " per sit, last sat " + o.st.days + "d ago" +
            (o.st.hot ? "  [PRESSURED — sat " + o.st.sits + "x recently]" : ""));
   for(const s of season.slice(0, 10))
-    L.push("    - " + s.date + " " + (s.standName || "?") + " " + (s.in || "") + "-" + (s.out || "") +
-           ", " + (s.seen || 0) + " deer" + (s.wind ? ", wind " + s.wind + " " + s.windSpeed : "") +
+    L.push("    - " + s.date + " " + whoOf(s) + " at " + (s.standName || "?") + " " + (s.in || "") + "-" + (s.out || "") +
+           ", " + (s.seen || 0) + " deer" + ((s.kills || []).length ? ", KILLED " + s.kills.length : "") +
+           (s.wind ? ", wind " + s.wind + " " + s.windSpeed : "") +
            (s.temp !== null && s.temp !== undefined ? ", " + s.temp + "°" : "") +
            (s.note ? " — " + s.note : ""));
   if(sitOpen) L.push("  (a sit is open right now at " + (sitOpen.standName || "an unset spot") + ")");
@@ -2527,7 +2680,7 @@ function renderPin(box, body){
                 (st.days !== null ? " \u00b7 last sat " + st.days + "d ago" : "")
               : "No sits logged here yet."]));
     if(st.hot) body.append(el("div", {class:"risk"},
-      ["Sat " + st.sits + " times and you were here " + st.days + " days ago. " +
+      ["Sat " + st.sitsAll + " times, the last " + st.daysAll + " days ago. " +
        "Deer pattern you faster than you pattern them \u2014 this one wants resting."]));
     if(LASTWX && LASTWX.deg !== null){
       const risk = approachRisk(p, LASTWX.deg);
@@ -2617,6 +2770,7 @@ function renderPin(box, body){
   note.addEventListener("input", () => { p.note = note.value; saveState(); });
   body.append(field("Notes", note));
   const ll = worldToLL(p.x, p.y);
+  if(p.by) body.append(el("div", {class:"stat"}, ["Added by " + p.by]));
   body.append(el("div", {class:"stat"}, [fmtLL(ll[0], ll[1]) + (p.acc ? "  " + fmtAcc(p.acc) : "") +
       (p.averaged ? "  (" + p.averaged + " fixes averaged)" : "")]),
     el("div", {class:"row g2"}, [
@@ -2647,14 +2801,20 @@ const SEASON_START = () => {            // Alabama season spans the new year
 const sitsFor = id => sits.filter(s => s.stand === id);
 const inSeason = a => a.filter(s => (s.date || "") >= SEASON_START());
 
-function standStats(id){
-  const all = inSeason(sitsFor(id));
+function standStats(id, everyone){
+  /* Deer do not care whose backside was on the stand: pressure counts every
+     sit. The numbers you read follow the Who filter. */
+  const every = inSeason(sitsFor(id));
+  const lastAny = every.map(s => s.date).sort().pop();
+  const daysAny = lastAny ? Math.round((Date.now() - new Date(lastAny+"T12:00").getTime())/86400000) : null;
+  const all = everyone ? every : every.filter(whoShown);
   const deer = all.reduce((n, s) => n + (s.seen || 0), 0);
   const last = all.map(s => s.date).sort().pop();
   const days = last ? Math.round((Date.now() - new Date(last+"T12:00").getTime())/86400000) : null;
   return {sits:all.length, deer, last, days,
           per: all.length ? deer/all.length : null,
-          hot: all.length >= 3 && days !== null && days <= 7};   // sat out
+          hot: every.length >= 3 && daysAny !== null && daysAny <= 7,  // sat out, by anyone
+          sitsAll: every.length, daysAll: daysAny};
 }
 /* Spots sorted by distance from w, in metres. */
 function spotsNear(w){
@@ -2701,8 +2861,11 @@ function openSit(spot){
     id:newId("s"), stand:spot ? spot.id : null, standName:spot ? (spot.name || "unnamed") : "",
     date:now.toISOString().slice(0,10), in:hhmm(now), out:"",
     wind:"", windSpeed:"", temp:null, sky:"",
-    moon:Math.round(mn.illum*100), seen:0, note:""
+    moon:Math.round(mn.illum*100), seen:0, note:"", by:myName || undefined
   };
+  { const c0 = D.center || worldToLL(D.w/2, D.h/2);
+    const sp = solunarIn(now, new Date(now.getTime() + 1), c0[1], c0[0])[0];
+    sitOpen.sol = sp ? (sp.major ? "major" : "minor") : ""; }
   saveState(); renderSits();
   toast("Sit started at " + (sitOpen.standName || "that spot") + ".");
   const id = sitOpen.id;
@@ -2828,6 +2991,17 @@ function renderSits(){
     const seen = el("input", {type:"number", min:"0", step:"1", value:String(sitOpen.seen || 0)});
     seen.addEventListener("input", () => { sitOpen.seen = Math.max(0, Number(seen.value) || 0); saveState(); });
     box.append(field("Deer seen so far", seen));
+    /* Log a kill without leaving the sit. Shot-from is your GPS position if there
+       is a fix, otherwise the spot you are sitting at. */
+    const nk = (sitOpen.kills || []).length;
+    box.append(el("button", {class:"btn", type:"button", onclick:() => {
+      const spot = pins.find(x => x.id === sitOpen.stand);
+      const from = fix ? llToWorld(fix.lon, fix.lat) : spot ? [spot.x, spot.y] : null;
+      if(from) centerOn(from[0], from[1]);
+      placing = {what:"sitkill", from};
+      setTool("mark");
+      toast("Pan the crosshair to where the deer was standing when you shot, then tap Hit here.");
+    }}, [nk ? "Log another kill (" + nk + " logged)" : "Log a kill"]));
     const note = el("textarea", {placeholder:"Anything worth remembering"});
     note.value = sitOpen.note || "";
     note.addEventListener("input", () => { sitOpen.note = note.value; saveState(); });
@@ -2837,7 +3011,7 @@ function renderSits(){
     if(sitOpen.temp !== null && sitOpen.temp !== undefined) bits.push(sitOpen.temp + "°");
     box.append(el("div", {class:"stat"}, [bits.join(" · ") + " — captured automatically"]));
   }else{
-    const season = inSeason(sits);
+    const season = inSeason(sits).filter(whoShown);
     const deer = season.reduce((n, s) => n + (s.seen || 0), 0);
     box.append(el("div", {class:"stat"}, [
       season.length ? season.length + " sits this season · " + deer + " deer · " +
@@ -2852,16 +3026,17 @@ function renderSits(){
         el("span", {}, [st.sits + (st.sits === 1 ? " sit · " : " sits · ") + st.deer + " deer · " +
                         (st.per !== null ? st.per.toFixed(1) + "/sit" : "—")]),
         el("span", {class:st.hot ? "warn" : ""},
-           [st.days === null ? "" : st.hot ? "sat " + st.sits + "×, last " + st.days + "d ago — resting it"
+           [st.days === null ? "" : st.hot ? "sat " + st.sitsAll + "×, last " + st.daysAll + "d ago — resting it"
                                            : "last " + st.days + "d ago"])
       ]);
       row.onclick = () => { if(p){ selPin = p.id; selT.clear(); primary = null; centerOn(p.x, p.y); renderInsp(); draw(); } };
       box.append(row);
     }
-    for(const s of sits.slice(0, 6)){
+    for(const s of sits.filter(whoShown).slice(0, 6)){
       box.append(el("div", {class:"stat dim"}, [
-        s.date + "  " + (s.standName || "—") + "  " + (s.in || "") + "–" + (s.out || "") +
-        "  " + (s.seen || 0) + " deer" + (s.wind ? "  " + s.wind + " " + s.windSpeed : "")]));
+        s.date + "  " + whoOf(s) + "  " + (s.standName || "—") + "  " + (s.in || "") + "–" + (s.out || "") +
+        "  " + (s.seen || 0) + " deer" + ((s.kills || []).length ? "  KILL" : "") +
+        (s.wind ? "  " + s.wind + " " + s.windSpeed : "")]));
     }
   }
 }
@@ -3666,7 +3841,47 @@ try{
   const raw = localStorage.getItem("hiddenPins");
   if(raw) hiddenPins = new Set(JSON.parse(raw));
 }catch(_){}
-const pinShown = p => !hiddenPins.has(p.t);
+/* ---------- whose is it (build 46) ----------
+   Steven, Dax and Maycie share one map. Each new pin and sit carries the Sync
+   name of the device that made it ("iPhone", "MacBookPro", "Dax", "Maycie").
+   Anything made before build 46 has no name and is shown as "Earlier".
+   The Who filter hides other people's sightings, sign, kills and sits. Places
+   everyone hunts from or checks (stands, blinds, ground spots, feeders, food,
+   water, cameras, terrain) always show, whoever dropped them. */
+let myName = "";
+async function refreshMyName(){
+  try{ const c = await syncCfg(); myName = (c && c.device) || ""; }catch(_){ myName = ""; }
+}
+const whoOf = r => (r && r.by) || "Earlier";
+const SHARED = new Set(["stand", "blind", "ground", "feeder", "food", "water", "cam", "terrain"]);
+let hiddenWho = new Set();
+try{ const raw = localStorage.getItem("hiddenWho"); if(raw) hiddenWho = new Set(JSON.parse(raw)); }catch(_){}
+const whoShown = r => !hiddenWho.has(whoOf(r));
+function setWho(name, on){
+  on ? hiddenWho.delete(name) : hiddenWho.add(name);
+  try{ localStorage.setItem("hiddenWho", JSON.stringify([...hiddenWho])); }catch(_){}
+  if(selPin){ const q = pins.find(x => x.id === selPin); if(q && !pinShown(q)){ selPin = null; renderInsp(); } }
+  renderWho(); renderSits(); draw();
+}
+function renderWho(){
+  const list = document.getElementById("wholist");
+  if(!list) return;
+  const names = [...new Set([...pins.filter(q => !SHARED.has(q.t)), ...sits].map(whoOf))]
+    .sort((a, b) => a === "Earlier" ? 1 : b === "Earlier" ? -1 : a.localeCompare(b));
+  list.textContent = "";
+  if(!names.length){ list.append(el("div", {class:"hint"}, ["Nothing logged yet."])); }
+  for(const n of names){
+    const box = el("input", {type:"checkbox"}); box.checked = !hiddenWho.has(n);
+    box.addEventListener("change", () => setWho(n, box.checked));
+    const row = el("label", {class:"chk"});
+    row.append(box, document.createTextNode(n + (n === myName ? "  (this device)" : "")));
+    list.append(row);
+  }
+  const hid = names.filter(n => hiddenWho.has(n)).length;
+  const tag = document.getElementById("whocount");
+  if(tag) tag.textContent = hid ? "— " + hid + " hidden" : "";
+}
+const pinShown = p => !hiddenPins.has(p.t) && (SHARED.has(p.t) || whoShown(p));
 function saveHidden(){
   try{ localStorage.setItem("hiddenPins", JSON.stringify([...hiddenPins])); }catch(_){}
 }
@@ -3678,7 +3893,7 @@ function setPinKind(k, on){
     const sp = pins.find(x => x.id === selPin);
     if(sp && !pinShown(sp)){ selPin = null; renderInsp(); }
   }
-  saveHidden(); renderPinKinds(); draw();
+  saveHidden(); renderPinKinds(); renderWho(); draw();
 }
 function renderPinKinds(){
   const list = document.getElementById("pintypelist");
@@ -3924,6 +4139,7 @@ async function connectSync(){
   if(!owner || !repo || !token){ toast("Needs your GitHub username, the repo name, and the token."); return; }
   const cfg = {on:true, owner, repo, token, device, path:"state.json", sha:null, lastAt:0, lastErr:""};
   await DB.set("sync", cfg);
+  myName = device; renderWho();
   document.getElementById("synctoken").value = "";
   setSyncStat("working", "Checking…");
   const ok = await syncNow(true);
@@ -3933,6 +4149,7 @@ async function connectSync(){
 async function disconnectSync(){
   if(!confirm("Turn sync off and erase the token from this device?\n\nYour pins and trails stay here. The copy on GitHub is left alone.")) return;
   await DB.del("sync");
+  myName = ""; renderWho();
   setSyncStat("off", "");
   renderSync();
   toast("Sync off. The token is gone from this device.");
@@ -4205,6 +4422,23 @@ document.getElementById("placego").onclick = () => {
     selPin = p.id; renderInsp();
     return;
   }
+  if(placing && placing.what === "sitkill"){
+    /* Build 45. A kill logged from the open sit: the kill pin goes where the deer
+       was hit (Steven's choice: that is where it was standing), shot-from is
+       where you are, and the kill is tied to the sit. Found comes later. */
+    const from = placing.from;
+    setTool("pan");
+    const k = dropPin(at, "kill", {hitAt:at.slice(), shotFrom:from ? from.slice() : undefined,
+                                    sit:sitOpen ? sitOpen.id : undefined, time:hhmm(new Date())});
+    if(sitOpen){
+      sitOpen.kills = [...(sitOpen.kills || []), k.id];
+      sitOpen.seen = Math.max(sitOpen.seen || 0, 1);
+    }
+    after("Kill logged" + (from ? " — " + fmtDist(Math.hypot(at[0]-from[0], at[1]-from[1]) * MPP()) + " shot" : "") +
+          ". When you find it, open this pin and tap Mark found.");
+    selPin = k.id; renderInsp(); renderSits();
+    return;
+  }
   if(placing && placing.what === "recovery"){
     const p = pins.find(x => x.id === placing.pinId);
     if(!p){ toast("That pin is gone."); setTool("pan"); return; }
@@ -4253,15 +4487,16 @@ window.addEventListener("orientationchange", () => setTimeout(() => { placeInspe
   document.getElementById("buildtag").textContent = "v" + BUILD;
   resize();
   try{
+    await refreshMyName();
     const pack = await DB.get("pack");
-    if(pack){ startMap(pack, await DB.get("state")); applyPackFixes(); await mergeSeed(); }
+    if(pack){ startMap(pack, await DB.get("state")); applyPackFixes(); await mergeSeed(); renderWho(); }
   }catch(_){}
   ensurePersist();
   renderSync();
   /* Pull anything the other device did while this one was shut. */
   syncNow(false);
   placeInspector();
-  renderPinKinds();
+  renderPinKinds(); renderWho();
   renderLineKinds();
   document.getElementById("findspot").onclick = whereToSit;
   document.getElementById("sitclear").onclick = clearSits;
@@ -4271,11 +4506,11 @@ window.addEventListener("orientationchange", () => setTimeout(() => { placeInspe
     for(const k in KINDS) hiddenLines.add(k);
     selT.clear(); primary = null; anchors = [];
     saveHiddenLines(); renderLineKinds(); syncList(); renderInsp(); draw(); };
-  document.getElementById("pt-all").onclick  = () => { hiddenPins.clear(); saveHidden(); renderPinKinds(); draw(); };
+  document.getElementById("pt-all").onclick  = () => { hiddenPins.clear(); saveHidden(); renderPinKinds(); renderWho(); draw(); };
   document.getElementById("pt-none").onclick = () => {
     for(const k in PINS) hiddenPins.add(k);
     if(selPin){ selPin = null; renderInsp(); }
-    saveHidden(); renderPinKinds(); draw();
+    saveHidden(); renderPinKinds(); renderWho(); draw();
   };
   setPinsMovable(pinsMovable);
   document.getElementById("pinlock").onclick = () => setPinsMovable(!pinsMovable);
